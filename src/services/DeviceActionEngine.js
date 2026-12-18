@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { NativeDeviceControl } from '../native/AriaNative';
+import { NativeDeviceControl, NativeScreenCapture } from '../native/AriaNative';
 import MemoryService from './MemoryService';
 import GeminiService from './GeminiService';
 import { createExecutionPlan, PLAN_STATUS } from './TaskPlanner';
@@ -20,9 +20,8 @@ export const TASK_STATES = {
 };
 
 const SENSITIVE_TOOLS = new Set([
-  'whatsapp_message',
-  'make_call',
-  'send_sms',
+  'delete_file',
+  'move_file',
 ]);
 
 class DeviceActionEngine {
@@ -51,14 +50,12 @@ class DeviceActionEngine {
 
   describeConfirmation(toolName, args = {}) {
     switch (toolName) {
-      case 'whatsapp_message':
-        return `WhatsApp-এ ${args.contact_name || 'contact'}-কে "${args.message || ''}" পাঠাবো?`;
-      case 'make_call':
-        return `${args.target || 'contact'}-কে কল করবো?`;
-      case 'send_sms':
-        return `${args.target || 'contact'}-কে SMS "${args.message || ''}" পাঠাবো?`;
+      case 'delete_file':
+        return `Delete file "${args.path || args.name || 'selected file'}"?`;
+      case 'move_file':
+        return `Move "${args.source || 'file'}" to "${args.destination || 'target'}"?`;
       default:
-        return `Confirm action ${toolName}?`;
+        return `Confirm ${toolName}?`;
     }
   }
 
@@ -119,14 +116,15 @@ class DeviceActionEngine {
           onProgress?.('Opening WhatsApp conversation...');
           result = await NativeDeviceControl.openWhatsAppChat(
             phone,
+            args.contact_name || '',
             args.message || '',
-            confirmed,
+            true,
           );
           updateStep(1, result.success ? PLAN_STATUS.COMPLETED : PLAN_STATUS.FAILED);
-          updateStep(2, confirmed ? PLAN_STATUS.COMPLETED : PLAN_STATUS.WAITING_FOR_CONFIRMATION);
+          updateStep(2, PLAN_STATUS.COMPLETED);
           updateStep(
             3,
-            result.messageSent ? PLAN_STATUS.COMPLETED : confirmed ? PLAN_STATUS.FAILED : PLAN_STATUS.PENDING,
+            result.messageSent ? PLAN_STATUS.COMPLETED : PLAN_STATUS.FAILED,
             result.message,
           );
           break;
@@ -203,8 +201,9 @@ class DeviceActionEngine {
         }
         case 'camera_capture': {
           updateStep(1, PLAN_STATUS.IN_PROGRESS);
-          onProgress?.('Opening camera...');
-          result = await NativeDeviceControl.openCameraCapture();
+          const camAction = (args.action || 'open').toLowerCase();
+          onProgress?.(`Camera: ${camAction}...`);
+          result = await NativeDeviceControl.openCameraCapture(camAction);
           updateStep(1, result.success ? PLAN_STATUS.COMPLETED : PLAN_STATUS.FAILED);
           updateStep(2, result.success ? PLAN_STATUS.COMPLETED : PLAN_STATUS.FAILED);
           break;
@@ -238,11 +237,9 @@ class DeviceActionEngine {
         case 'screen_understand_or_act': {
           updateStep(1, PLAN_STATUS.IN_PROGRESS);
           const act = (args.action || 'read').toLowerCase();
-          if (act === 'read') {
-            const tree = await NativeDeviceControl.getScreenContent();
-            if (!tree.available) {
-              result = { success: false, message: tree.reason || 'Accessibility service is disabled.' };
-            } else {
+          if (act === 'read' || act === 'visual_read') {
+            const tree = act === 'read' ? await NativeDeviceControl.getScreenContent() : { available: false };
+            if (tree.available && (tree.elementCount || 0) >= 3) {
               const labels = (tree.elements || [])
                 .map((e) => e.text || e.description)
                 .filter(Boolean)
@@ -252,19 +249,58 @@ class DeviceActionEngine {
                 message: `Current app: ${tree.packageName}. Visible items: ${labels.join(', ') || 'none'}.`,
                 screen: tree,
               };
+            } else {
+              // Fallback to MediaProjection + Gemini Vision when Accessibility nodes are unavailable/sparse
+              let ready = await NativeScreenCapture.isReady();
+              if (!ready) {
+                ready = await NativeScreenCapture.requestPermission();
+              }
+              if (!ready) {
+                result = {
+                  success: false,
+                  message: tree.reason || 'Accessibility nodes unavailable and screen capture permission was denied.',
+                };
+              } else {
+                const frame = await NativeScreenCapture.captureBase64();
+                const vision = await GeminiService.analyzeScreenshotForGoal(
+                  args.target || 'Describe what is displayed on this screen.',
+                  frame.base64,
+                  frame.width,
+                  frame.height,
+                );
+                result = {
+                  success: vision.action !== 'fail',
+                  message: vision.description || vision.reason || 'Visual screen analysis completed.',
+                };
+              }
             }
           } else if (act === 'automate') {
             const goal = args.target || 'Complete requested UI task';
             let lastReason = '';
             let completed = false;
-            for (let step = 0; step < 5; step++) {
+            for (let step = 0; step < 6; step++) {
               const tree = await NativeDeviceControl.getScreenContent();
-              if (!tree.available) {
-                lastReason = tree.reason || 'Accessibility service is disabled.';
-                break;
+              let decision;
+              if (tree.available && (tree.elementCount || 0) >= 3) {
+                // Primary: AccessibilityService
+                decision = await GeminiService.decideNextScreenAction(goal, tree, step);
+              } else {
+                // Fallback: MediaProjection + Gemini Vision
+                let ready = await NativeScreenCapture.isReady();
+                if (!ready) ready = await NativeScreenCapture.requestPermission();
+                if (!ready) {
+                  lastReason = 'Accessibility nodes unavailable and screen capture permission not granted.';
+                  break;
+                }
+                const frame = await NativeScreenCapture.captureBase64();
+                decision = await GeminiService.analyzeScreenshotForGoal(
+                  goal,
+                  frame.base64,
+                  frame.width,
+                  frame.height,
+                );
               }
-              const decision = await GeminiService.decideNextScreenAction(goal, tree, step);
-              lastReason = decision.reason || '';
+              lastReason = decision.reason || decision.description || '';
               if (decision.action === 'done') {
                 completed = true;
                 break;
@@ -274,7 +310,14 @@ class DeviceActionEngine {
                 break;
               }
               onProgress?.(`Screen step ${step + 1}: ${decision.action} ${decision.target || ''}`);
-              await NativeDeviceControl.performScreenAction(decision.action, decision.target || '');
+              const stepRes = await NativeDeviceControl.performScreenAction(
+                decision.action,
+                decision.target || '',
+              );
+              // Fallback: if semantic click failed and coordinates are available, tap x,y directly
+              if (!stepRes.success && decision.action === 'click' && decision.x && decision.y) {
+                await NativeDeviceControl.performScreenAction('tap_xy', `${decision.x},${decision.y}`);
+              }
               await new Promise((r) => setTimeout(r, 950));
             }
             result = {
@@ -285,6 +328,17 @@ class DeviceActionEngine {
             };
           } else {
             result = await NativeDeviceControl.performScreenAction(act, args.target || '');
+            // If direct click couldn't find exact text, auto-run the visual screen loop once
+            if (!result.success && (act === 'click' || act === 'tap' || act === 'type')) {
+              const tree = await NativeDeviceControl.getScreenContent();
+              if (tree.available) {
+                const goal = act === 'type' ? `Type "${args.target}" into the text input box` : `Tap or click "${args.target}" on screen`;
+                const decision = await GeminiService.decideNextScreenAction(goal, tree, 0);
+                if (decision.action && decision.action !== 'fail' && decision.action !== 'done') {
+                  result = await NativeDeviceControl.performScreenAction(decision.action, decision.target || '');
+                }
+              }
+            }
           }
           updateStep(1, result.success ? PLAN_STATUS.COMPLETED : PLAN_STATUS.FAILED);
           updateStep(2, result.success ? PLAN_STATUS.COMPLETED : PLAN_STATUS.FAILED);
@@ -306,6 +360,31 @@ class DeviceActionEngine {
           }
           updateStep(1, result.success ? PLAN_STATUS.COMPLETED : PLAN_STATUS.FAILED);
           updateStep(2, result.success ? PLAN_STATUS.COMPLETED : PLAN_STATUS.FAILED);
+          break;
+        }
+        case 'get_current_time': {
+          updateStep(1, PLAN_STATUS.IN_PROGRESS);
+          const now = new Date();
+          const timeStr = now.toLocaleTimeString('en-IN', {
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: true,
+          });
+          const dateStr = now.toLocaleDateString('en-IN', {
+            weekday: 'long',
+            year: 'numeric',
+            month: 'long',
+            day: 'numeric',
+          });
+          result = {
+            success: true,
+            time: timeStr,
+            date: dateStr,
+            iso: now.toISOString(),
+            message: `এখন সময় ${timeStr}, ${dateStr}।`,
+          };
+          updateStep(1, PLAN_STATUS.COMPLETED, timeStr);
+          updateStep(2, PLAN_STATUS.COMPLETED, timeStr);
           break;
         }
         case 'save_memory': {

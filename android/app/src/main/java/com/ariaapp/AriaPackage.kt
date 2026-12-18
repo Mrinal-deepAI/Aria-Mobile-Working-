@@ -12,11 +12,12 @@ class AriaPackage : ReactPackage {
             AriaPermissionModule(reactContext),
             AriaDeviceControlModule(reactContext),
             AriaLiveAudioModule(reactContext),
-            AriaBackgroundModule(reactContext)
+            AriaBackgroundModule(reactContext),
+            AriaMediaProjectionModule(reactContext)
         )
     }
 
     override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> {
-        return emptyList()
+        return listOf(AriaAvatarViewManager())
     }
 }

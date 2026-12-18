@@ -29,6 +29,7 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
@@ -93,6 +94,13 @@
           android:enabled="true"
           android:exported="false"
           android:foregroundServiceType="microphone" />
+
+      <!-- ARIA On-Demand MediaProjection Visual Fallback Service -->
+      <service
+          android:name=".AriaMediaProjectionService"
+          android:enabled="true"
+          android:exported="false"
+          android:foregroundServiceType="mediaProjection" />
 
       <!-- ARIA Accessibility Service for Screen Understanding & Automation -->
       <service

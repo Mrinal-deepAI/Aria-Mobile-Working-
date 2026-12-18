@@ -14,7 +14,8 @@ import org.json.JSONObject
 
 class FloatingTaskPanelView(
     context: Context,
-    private val onStopRequested: () -> Unit
+    private val onStopRequested: () -> Unit,
+    private val onConfirmAction: (Boolean) -> Unit = {}
 ) : LinearLayout(context) {
 
     private val headerLabel: TextView
@@ -132,8 +133,59 @@ class FloatingTaskPanelView(
             val obj = JSONObject(planJson)
             val status = obj.optString("status", "WORKING")
             statusBadge.text = " | $status"
-            val steps = obj.optJSONArray("steps") ?: return
             stepsContainer.removeAllViews()
+
+            val confirmPrompt = obj.optString("confirmPrompt", "")
+            if (confirmPrompt.isNotBlank()) {
+                val promptTv = TextView(context).apply {
+                    text = confirmPrompt
+                    setTextColor(Color.parseColor("#FDE68A"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    setPadding(0, dp(2), 0, dp(6))
+                }
+                val btnRow = LinearLayout(context).apply {
+                    orientation = HORIZONTAL
+                    gravity = Gravity.END
+                }
+                val cancelBtn = TextView(context).apply {
+                    text = "Cancel"
+                    setTextColor(Color.parseColor("#E2E8F0"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                    setPadding(dp(10), dp(4), dp(10), dp(4))
+                    background = GradientDrawable().apply {
+                        setColor(Color.parseColor("#334155"))
+                        cornerRadius = dp(8).toFloat()
+                    }
+                    setOnClickListener {
+                        onConfirmAction(false)
+                    }
+                }
+                val allowBtn = TextView(context).apply {
+                    text = "Allow"
+                    setTextColor(Color.parseColor("#FFFFFF"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    setPadding(dp(12), dp(4), dp(12), dp(4))
+                    val lp = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                        leftMargin = dp(8)
+                    }
+                    layoutParams = lp
+                    background = GradientDrawable().apply {
+                        setColor(Color.parseColor("#2563EB"))
+                        cornerRadius = dp(8).toFloat()
+                    }
+                    setOnClickListener {
+                        onConfirmAction(true)
+                    }
+                }
+                btnRow.addView(cancelBtn)
+                btnRow.addView(allowBtn)
+                stepsContainer.addView(promptTv)
+                stepsContainer.addView(btnRow)
+                return
+            }
+
+            val steps = obj.optJSONArray("steps") ?: return
             for (i in 0 until steps.length()) {
                 val st = steps.optJSONObject(i) ?: continue
                 val sStatus = st.optString("status", "PENDING")

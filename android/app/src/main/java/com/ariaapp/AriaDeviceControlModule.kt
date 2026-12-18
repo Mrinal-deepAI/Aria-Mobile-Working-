@@ -187,82 +187,134 @@ class AriaDeviceControlModule(reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
-    fun openWhatsAppChat(phoneNumber: String, message: String, autoSend: Boolean, promise: Promise) {
+    fun openWhatsAppChat(
+        phoneNumber: String,
+        contactName: String,
+        message: String,
+        autoSend: Boolean,
+        promise: Promise
+    ) {
         try {
             val ctx = reactApplicationContext
-            val cleanPhone = phoneNumber.replace(Regex("[^0-9+]"), "")
-            val encodedMsg = URLEncoder.encode(message, "UTF-8")
-            val uri = if (cleanPhone.isNotEmpty()) {
-                Uri.parse("https://api.whatsapp.com/send?phone=$cleanPhone&text=$encodedMsg")
-            } else {
-                Uri.parse("whatsapp://send?text=$encodedMsg")
+            var cleanPhone = phoneNumber.replace(Regex("[^0-9+]"), "")
+            if (cleanPhone.length == 10 && !cleanPhone.startsWith("+")) {
+                cleanPhone = "+91$cleanPhone"
             }
-            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-                setPackage("com.whatsapp")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            if (intent.resolveActivity(ctx.packageManager) == null) {
-                intent.setPackage(null)
-            }
-            ctx.startActivity(intent)
 
-            Handler(Looper.getMainLooper()).postDelayed({
-                val svc = AriaAccessibilityService.instance
-                val fgPkg = AriaAccessibilityService.currentForegroundPackage
-                val inWhatsApp = fgPkg.contains("whatsapp", ignoreCase = true)
-                var typedVerified = false
-                var sent = false
-                var verifiedCleared = false
-
-                if (svc != null && inWhatsApp) {
-                    if (message.isNotBlank()) {
-                        typedVerified = svc.setWhatsAppMessageText(message)
-                    }
-                    if (autoSend) {
-                        sent = svc.clickWhatsAppSendButton()
-                    }
+            if (cleanPhone.isNotEmpty()) {
+                val encodedMsg = URLEncoder.encode(message, "UTF-8")
+                val uri = Uri.parse("https://api.whatsapp.com/send?phone=$cleanPhone&text=$encodedMsg")
+                val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                    setPackage("com.whatsapp")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
+                if (intent.resolveActivity(ctx.packageManager) == null) {
+                    intent.setPackage(null)
+                }
+                ctx.startActivity(intent)
 
-                if (sent && svc != null) {
-                    Handler(Looper.getMainLooper()).postDelayed({
-                        verifiedCleared = svc.verifyWhatsAppMessageCleared()
-                        val map = Arguments.createMap().apply {
-                            putBoolean("success", true)
-                            putBoolean("verifiedForeground", inWhatsApp)
-                            putBoolean("typedVerified", typedVerified)
-                            putBoolean("messageSent", verifiedCleared || sent)
-                            putString("packageName", "com.whatsapp")
-                            putString(
-                                "message",
-                                if (verifiedCleared) "WhatsApp মেসেজটি পাঠানো হয়েছে এবং যাচাই করা হয়েছে।"
-                                else "WhatsApp চ্যাটে Send বাটন চাপা হয়েছে।"
-                            )
-                        }
-                        promise.resolve(map)
-                    }, 650)
+                Handler(Looper.getMainLooper()).postDelayed({
+                    completeWhatsAppChatStep(message, autoSend, promise)
+                }, 1600)
+                return
+            }
+
+            // No phone number resolved: open WhatsApp and search contact via Accessibility Service
+            val launchIntent = ctx.packageManager.getLaunchIntentForPackage("com.whatsapp")
+            if (launchIntent == null) {
+                promise.resolve(makeResult(false, "WhatsApp is not installed on this device.", null))
+                return
+            }
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(launchIntent)
+
+            val handler = Handler(Looper.getMainLooper())
+            handler.postDelayed({
+                val svc = AriaAccessibilityService.instance
+                if (svc == null || contactName.isBlank()) {
+                    promise.resolve(
+                        makeResult(
+                            true,
+                            "WhatsApp খোলা হয়েছে। কন্টাক্ট সার্চ ও মেসেজ পাঠানোর জন্য Accessibility Service চালু করো।",
+                            "com.whatsapp"
+                        )
+                    )
                     return@postDelayed
                 }
+                svc.clickWhatsAppSearch()
+                handler.postDelayed({
+                    svc.typeTextInFocusedField(contactName)
+                    handler.postDelayed({
+                        val opened = svc.clickWhatsAppSearchResult(contactName)
+                        if (!opened) {
+                            promise.resolve(
+                                makeResult(false, "WhatsApp-এ '$contactName' খুঁজে পাওয়া যায়নি।", "com.whatsapp")
+                            )
+                            return@postDelayed
+                        }
+                        handler.postDelayed({
+                            completeWhatsAppChatStep(message, autoSend, promise)
+                        }, 900)
+                    }, 1000)
+                }, 700)
+            }, 1400)
+        } catch (e: Exception) {
+            promise.resolve(makeResult(false, "Could not open WhatsApp chat: ${e.message}", null))
+        }
+    }
 
+    private fun completeWhatsAppChatStep(message: String, autoSend: Boolean, promise: Promise) {
+        val svc = AriaAccessibilityService.instance
+        val fgPkg = AriaAccessibilityService.currentForegroundPackage
+        val inWhatsApp = fgPkg.contains("whatsapp", ignoreCase = true)
+        var typedVerified = false
+        var sent = false
+
+        if (svc != null && inWhatsApp) {
+            if (message.isNotBlank()) {
+                typedVerified = svc.setWhatsAppMessageText(message)
+            }
+            if (autoSend) {
+                sent = svc.clickWhatsAppSendButton()
+            }
+        }
+
+        if (sent && svc != null) {
+            Handler(Looper.getMainLooper()).postDelayed({
+                val verifiedCleared = svc.verifyWhatsAppMessageCleared()
                 val map = Arguments.createMap().apply {
                     putBoolean("success", true)
                     putBoolean("verifiedForeground", inWhatsApp)
                     putBoolean("typedVerified", typedVerified)
-                    putBoolean("messageSent", false)
+                    putBoolean("messageSent", verifiedCleared || sent)
                     putString("packageName", "com.whatsapp")
                     putString(
                         "message",
-                        when {
-                            autoSend && svc == null ->
-                                "WhatsApp চ্যাট খোলা হয়েছে। অটো-সেন্ডের জন্য Accessibility Service চালু করো অথবা Send চাপো।"
-                            else -> "WhatsApp চ্যাট খোলা হয়েছে এবং মেসেজ প্রস্তুত।"
-                        }
+                        if (verifiedCleared) "WhatsApp মেসেজটি পাঠানো হয়েছে এবং যাচাই করা হয়েছে।"
+                        else "WhatsApp চ্যাটে Send বাটন চাপা হয়েছে।"
                     )
                 }
                 promise.resolve(map)
-            }, 1500)
-        } catch (e: Exception) {
-            promise.resolve(makeResult(false, "Could not open WhatsApp chat: ${e.message}", null))
+            }, 650)
+            return
         }
+
+        val map = Arguments.createMap().apply {
+            putBoolean("success", true)
+            putBoolean("verifiedForeground", inWhatsApp)
+            putBoolean("typedVerified", typedVerified)
+            putBoolean("messageSent", false)
+            putString("packageName", "com.whatsapp")
+            putString(
+                "message",
+                when {
+                    autoSend && svc == null ->
+                        "WhatsApp চ্যাট খোলা হয়েছে। অটো-সেন্ডের জন্য Accessibility Service চালু করো অথবা Send চাপো।"
+                    else -> "WhatsApp চ্যাট খোলা হয়েছে এবং মেসেজ প্রস্তুত।"
+                }
+            )
+        }
+        promise.resolve(map)
     }
 
     @ReactMethod
@@ -440,9 +492,27 @@ class AriaDeviceControlModule(reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
-    fun openCameraCapture(promise: Promise) {
+    fun openCameraCapture(actionType: String, promise: Promise) {
         try {
             val ctx = reactApplicationContext
+            val act = actionType.trim().lowercase().ifBlank { "open" }
+            val svc = AriaAccessibilityService.instance
+            val fgPkg = AriaAccessibilityService.currentForegroundPackage
+            val alreadyInCamera = fgPkg.contains("camera", ignoreCase = true)
+
+            if (alreadyInCamera && (act == "flip" || act == "capture") && svc != null) {
+                val ok = svc.clickCameraControl(act)
+                promise.resolve(
+                    makeResult(
+                        ok,
+                        if (ok) (if (act == "flip") "ক্যামেরা ফ্লিপ করা হয়েছে।" else "ছবি তোলা হয়েছে।")
+                        else "ক্যামেরার $act বাটনটি স্ক্রিনে খুঁজে পাওয়া যায়নি।",
+                        fgPkg
+                    )
+                )
+                return
+            }
+
             val intent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
@@ -454,7 +524,34 @@ class AriaDeviceControlModule(reactContext: ReactApplicationContext) :
             } else {
                 ctx.startActivity(intent)
             }
-            promise.resolve(makeResult(true, "Camera opened for photo capture.", null))
+
+            if (act == "open") {
+                promise.resolve(makeResult(true, "Camera opened.", null))
+                return
+            }
+
+            Handler(Looper.getMainLooper()).postDelayed({
+                val s = AriaAccessibilityService.instance
+                if (s == null) {
+                    promise.resolve(
+                        makeResult(
+                            true,
+                            "Camera খোলা হয়েছে। অটো $act-এর জন্য Accessibility Service চালু করো।",
+                            null
+                        )
+                    )
+                    return@postDelayed
+                }
+                val ok = s.clickCameraControl(act)
+                promise.resolve(
+                    makeResult(
+                        ok,
+                        if (ok) (if (act == "flip") "ক্যামেরা ফ্লিপ করা হয়েছে।" else "ছবি তোলা হয়েছে।")
+                        else "Camera খোলা হয়েছে, তবে $act বাটন অটো-ক্লিক করা যায়নি।",
+                        AriaAccessibilityService.currentForegroundPackage
+                    )
+                )
+            }, 1700)
         } catch (e: Exception) {
             promise.resolve(makeResult(false, "Camera error: ${e.message}", null))
         }
@@ -618,6 +715,16 @@ class AriaDeviceControlModule(reactContext: ReactApplicationContext) :
         }
         val ok = when (action.lowercase()) {
             "click", "tap" -> svc.clickByText(target)
+            "tap_xy" -> {
+                val parts = target.split(",")
+                if (parts.size == 2) {
+                    val x = parts[0].trim().toFloatOrNull()
+                    val y = parts[1].trim().toFloatOrNull()
+                    if (x != null && y != null) svc.tapAt(x, y) else false
+                } else {
+                    false
+                }
+            }
             "scroll" -> svc.scrollScreen(target.ifBlank { "down" })
             "type" -> svc.typeTextInFocusedField(target)
             "back", "home", "recents", "notifications" -> svc.navigateGlobal(action)

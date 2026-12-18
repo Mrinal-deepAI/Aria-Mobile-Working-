@@ -1,6 +1,8 @@
 import React from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { Image, View, StyleSheet } from 'react-native';
 import Svg, { Path, Circle, Rect, Polyline } from 'react-native-svg';
+
+const ARIA_LOGO_IMG = require('../assets/images/aria_logo.png');
 
 export function AriaLogoBadge({ size = 44 }) {
   return (
@@ -13,9 +15,47 @@ export function AriaLogoBadge({ size = 44 }) {
           borderRadius: size / 2,
         },
       ]}>
-      <Text style={[styles.logoText, { fontSize: size * 0.44 }]}>A</Text>
-      <Text style={[styles.logoPlus, { fontSize: size * 0.24 }]}>+</Text>
+      <Image
+        source={ARIA_LOGO_IMG}
+        style={{
+          width: size - 4,
+          height: size - 4,
+          borderRadius: (size - 4) / 2,
+        }}
+        resizeMode="cover"
+      />
     </View>
+  );
+}
+
+export function ChatHistoryIcon({ size = 22, color = '#CBD5E1' }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10z"
+        stroke={color}
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <Path d="M8 9h8M8 13h5" stroke={color} strokeWidth="1.8" strokeLinecap="round" />
+    </Svg>
+  );
+}
+
+export function LogsIcon({ size = 22, color = '#CBD5E1' }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"
+        stroke={color}
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <Rect x="9" y="3" width="6" height="4" rx="1" stroke={color} strokeWidth="1.8" />
+      <Path d="M9 12h6M9 16h4" stroke={color} strokeWidth="1.8" strokeLinecap="round" />
+    </Svg>
   );
 }
 

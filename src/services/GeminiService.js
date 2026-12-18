@@ -94,10 +94,15 @@ export const ARIA_TOOL_DECLARATIONS = [
   },
   {
     name: 'camera_capture',
-    description: 'Open the Android camera to take a photo.',
+    description: 'Open Android camera, take/capture a photo, or flip/switch front and rear camera.',
     parameters: {
       type: 'OBJECT',
-      properties: {},
+      properties: {
+        action: {
+          type: 'STRING',
+          description: 'One of: open, capture, flip',
+        },
+      },
     },
   },
   {
@@ -149,6 +154,15 @@ export const ARIA_TOOL_DECLARATIONS = [
     },
   },
   {
+    name: 'get_current_time',
+    description:
+      "Gets the exact current local time, date, and day from the device's inbuilt system clock. ALWAYS call this when the user asks what time, date, or day it is.",
+    parameters: {
+      type: 'OBJECT',
+      properties: {},
+    },
+  },
+  {
     name: 'save_memory',
     description: 'Save a user-approved personal fact or preference into ARIA Memory.',
     parameters: {
@@ -188,7 +202,7 @@ class GeminiService {
           voiceMode: 'live', // 'live' | 'native'
           voiceName: 'Aoede',
           language: 'bn-IN',
-          backgroundModeEnabled: false,
+          backgroundModeEnabled: true,
           edgeLightingEnabled: true,
           edgeLightingIntensity: 1.0,
           confirmSensitiveActions: true,
@@ -253,11 +267,17 @@ class GeminiService {
         ? `\nUser-approved memories:\n${memories.map((m) => `- ${m.content}`).join('\n')}`
         : '';
 
+    const nowStr = new Date().toLocaleString('en-IN', {
+      dateStyle: 'full',
+      timeStyle: 'medium',
+    });
+
     return (
       `You are ARIA (Advanced Responsive Intelligent Assistant), ${userName}'s warm, natural, human-like Android personal AI assistant.\n` +
+      `Current Device Clock: ${nowStr}.\n` +
       `Rules:\n` +
       `1. Language matching: If the user speaks or writes in Bengali, reply naturally in fluent, conversational Bengali (e.g., "ঠিক আছে, তোমার জন্য গানটি খুঁজছি।"). If Hindi, reply in Hindi. If English, reply in English.\n` +
-      `2. Whenever the user asks to perform a device action (open apps, WhatsApp, YouTube, Instagram, Maps, calls, SMS, camera, flashlight, volume, settings, screen reading), ALWAYS call the appropriate tool.\n` +
+      `2. Whenever the user asks to perform a device action (open apps, WhatsApp, YouTube, Instagram, Maps, calls, SMS, camera, flashlight, volume, settings, screen reading) or asks for the current time/date/day, ALWAYS call the appropriate tool (use get_current_time for time/date).\n` +
       `3. NEVER claim an action succeeded unless the tool response confirms it.\n` +
       `4. Keep spoken responses natural, concise, warm, and human-like—never robotic.${memoryBlock}`
     );
@@ -406,21 +426,26 @@ class GeminiService {
     const model = settings.geminiModel || DEFAULT_GEMINI_MODEL;
 
     const elementsSummary = (screenState?.elements || [])
-      .slice(0, 35)
+      .slice(0, 45)
       .map((e) => ({
         text: e.text || '',
         desc: e.description || '',
         id: e.viewId || '',
         clickable: e.clickable,
         editable: e.editable,
+        x: e.centerX,
+        y: e.centerY,
       }));
 
     const prompt =
       `Goal: ${goal}\n` +
       `Step: ${stepIndex + 1}\n` +
       `Current App Package: ${screenState?.packageName || 'unknown'}\n` +
-      `Visible UI Elements:\n${JSON.stringify(elementsSummary)}\n\n` +
-      `Respond ONLY with valid JSON: {"action":"click|type|scroll|back|done|fail","target":"exact text or direction or text to type","reason":"short reason"}`;
+      `Visible UI Elements (with x,y center coordinates):\n${JSON.stringify(elementsSummary)}\n\n` +
+      `Rules:\n` +
+      `- To tap/click an element, prefer action "tap_xy" with target "x,y" using its exact x,y coordinates (or "click" with exact text).\n` +
+      `- To type any language text (Bengali/Hindi/English) into an input box, first tap the editable element if not focused, then use action "type" with target="<text>".\n` +
+      `Respond ONLY with valid JSON: {"action":"tap_xy|click|type|scroll|back|done|fail","target":"x,y or exact text or direction or text to type","reason":"short reason"}`;
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 12000);
@@ -434,6 +459,52 @@ class GeminiService {
         signal: controller.signal,
         body: JSON.stringify({
           contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: { responseMimeType: 'application/json' },
+        }),
+      });
+      const json = await res.json();
+      const raw = json?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+      return JSON.parse(raw);
+    } catch (e) {
+      return { action: 'fail', reason: e.message };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async analyzeScreenshotForGoal(goal, base64Jpeg, width, height) {
+    const key = await this.getApiKey();
+    if (!key) return { action: 'fail', reason: 'API key missing.' };
+    const settings = await this.getSettings();
+    const model = settings.geminiModel || DEFAULT_GEMINI_MODEL;
+
+    const prompt =
+      `You are analyzing an Android phone screenshot (screen size ${width}x${height} pixels).\n` +
+      `Goal: ${goal}\n` +
+      `If the goal is to describe/read the screen, set action="done" and put a clear summary in "description".\n` +
+      `If the goal requires tapping an element, set action="tap_xy" and target="x,y" in full ${width}x${height} screen coordinates.\n` +
+      `Respond ONLY with valid JSON: {"action":"tap_xy|type|scroll|done|fail","target":"x,y or text","description":"summary","reason":"short reason"}`;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 14000);
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
+        key,
+      )}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { text: prompt },
+                { inlineData: { mimeType: 'image/jpeg', data: base64Jpeg } },
+              ],
+            },
+          ],
           generationConfig: { responseMimeType: 'application/json' },
         }),
       });

@@ -73,6 +73,7 @@ class AriaEdgeLightingService : Service() {
     private var wakeWordEnabled: Boolean = true
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val vadLock = Any()
     private var wakeRecognizer: SpeechRecognizer? = null
     private var vadAudioRecord: AudioRecord? = null
     private var vadThread: Thread? = null
@@ -259,10 +260,10 @@ class AriaEdgeLightingService : Service() {
                             i += 2
                         }
                         val rms = kotlin.math.sqrt(sum / (read / 2)) / 32768.0
-                        if (rms > 0.045) {
+                        if (rms > 0.11) {
                             speechFrames++
-                            if (speechFrames >= 3) {
-                                // Speech detected locally — run one STT check for wake word
+                            if (speechFrames >= 6) {
+                                // Sustained loud speech detected — run one STT check for wake word
                                 speechFrames = 0
                                 stopVadRecorderOnly()
                                 runSingleWakeWordCheck()
@@ -282,12 +283,17 @@ class AriaEdgeLightingService : Service() {
 
     private fun stopVadRecorderOnly() {
         vadListening = false
-        try {
-            vadAudioRecord?.stop()
-            vadAudioRecord?.release()
-        } catch (_: Exception) {
+        synchronized(vadLock) {
+            try {
+                vadAudioRecord?.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                vadAudioRecord?.release()
+            } catch (_: Exception) {
+            }
+            vadAudioRecord = null
         }
-        vadAudioRecord = null
     }
 
     private fun runSingleWakeWordCheck() {
@@ -308,7 +314,7 @@ class AriaEdgeLightingService : Service() {
                     override fun onEndOfSpeech() {}
                     override fun onError(error: Int) {
                         if (isRunning && wakeWordEnabled) {
-                            mainHandler.postDelayed({ startWakeWordLoop() }, 1200)
+                            mainHandler.postDelayed({ startWakeWordLoop() }, 3500)
                         }
                     }
                     override fun onResults(results: Bundle?) {
@@ -316,9 +322,11 @@ class AriaEdgeLightingService : Service() {
                         val text = matches?.firstOrNull()?.lowercase() ?: ""
                         if (wakeKeywords.any { text.contains(it) }) {
                             handleWakeWordDetected(text)
-                        }
-                        if (isRunning && wakeWordEnabled) {
-                            mainHandler.postDelayed({ startWakeWordLoop() }, 1200)
+                            if (isRunning && wakeWordEnabled) {
+                                mainHandler.postDelayed({ startWakeWordLoop() }, 4500)
+                            }
+                        } else if (isRunning && wakeWordEnabled) {
+                            mainHandler.postDelayed({ startWakeWordLoop() }, 3500)
                         }
                     }
                     override fun onPartialResults(partialResults: Bundle?) {}
@@ -419,9 +427,17 @@ class AriaEdgeLightingService : Service() {
         if (!Settings.canDrawOverlays(this)) return
         if (floatingPanel != null) return
 
-        val panel = FloatingTaskPanelView(this) {
-            shutdownServiceSafely()
-        }
+        val panel = FloatingTaskPanelView(
+            this,
+            onStopRequested = { shutdownServiceSafely() },
+            onConfirmAction = { approved ->
+                val confirmIntent = Intent("com.ariaapp.FLOATING_CONFIRM_RESULT").apply {
+                    setPackage(packageName)
+                    putExtra("approved", approved)
+                }
+                sendBroadcast(confirmIntent)
+            }
+        )
         val layoutType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {

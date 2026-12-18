@@ -4,20 +4,21 @@ import {
   Text,
   StyleSheet,
   TouchableOpacity,
-  TextInput,
   Animated,
-  KeyboardAvoidingView,
-  Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import LinearGradient from 'react-native-linear-gradient';
 import AriaVideoStage from '../components/AriaVideoStage';
-import { AriaLogoBadge, CrownIcon, MicIcon } from '../components/AriaIcons';
+import { AriaLogoBadge, MicIcon } from '../components/AriaIcons';
 import VoiceEngine, { VOICE_STATES } from '../services/VoiceEngine';
 import GeminiService from '../services/GeminiService';
 import { TASK_STATES } from '../services/DeviceActionEngine';
 import { PLAN_STATUS } from '../services/TaskPlanner';
-import { ariaBackgroundEmitter, NativeBackground } from '../native/AriaNative';
+import {
+  ariaBackgroundEmitter,
+  NativeBackground,
+  NativeDeviceControl,
+} from '../native/AriaNative';
 
 const LEFT_BARS = [4, 8, 14, 10, 20, 14, 24, 18, 12, 7];
 const RIGHT_BARS = [7, 12, 18, 24, 14, 20, 10, 14, 8, 4];
@@ -34,11 +35,9 @@ export default function HomeScreen({ isBackgroundMode }) {
   );
   const [isOnline, setIsOnline] = useState(true);
   const [audioLevel, setAudioLevel] = useState(0);
-  const [confirmation, setConfirmation] = useState(null);
-  const [showTextInput, setShowTextInput] = useState(false);
-  const [typedCommand, setTypedCommand] = useState('');
 
   const pulseAnim = useRef(new Animated.Value(1)).current;
+  const stillDebounceRef = useRef(null);
 
   useEffect(() => {
     GeminiService.getSettings().then((s) => {
@@ -49,7 +48,19 @@ export default function HomeScreen({ isBackgroundMode }) {
     });
 
     const unsub = VoiceEngine.subscribe((evt) => {
-      if (evt.type === 'animState') setAnimState(evt.state);
+      if (evt.type === 'animState') {
+        if (stillDebounceRef.current) {
+          clearTimeout(stillDebounceRef.current);
+          stillDebounceRef.current = null;
+        }
+        if (evt.state === 'still') {
+          stillDebounceRef.current = setTimeout(() => {
+            setAnimState('still');
+          }, 900);
+        } else {
+          setAnimState(evt.state);
+        }
+      }
       if (evt.type === 'voiceState') setVoiceState(evt.state);
       if (evt.type === 'taskState') setTaskState(evt.state);
       if (evt.type === 'plan') setActivePlan(evt.plan);
@@ -67,10 +78,14 @@ export default function HomeScreen({ isBackgroundMode }) {
         setBubbleText(evt.message);
       }
       if (evt.type === 'confirmation') {
-        setConfirmation({ prompt: evt.prompt, name: evt.name });
-      }
-      if (evt.type === 'confirmationCleared') {
-        setConfirmation(null);
+        NativeBackground.updateFloatingTasks?.(
+          JSON.stringify({
+            title: 'Confirm File Action',
+            status: 'CONFIRM',
+            confirmPrompt: evt.prompt,
+            steps: [],
+          }),
+        );
       }
     });
 
@@ -89,18 +104,58 @@ export default function HomeScreen({ isBackgroundMode }) {
     });
 
     const wakeSub = ariaBackgroundEmitter?.addListener('AriaWakeWordDetected', async () => {
-      await VoiceEngine.speakNaturally('হ্যাঁ, বলো। আমি শুনছি।');
+      await NativeBackground.stopForegroundWakeWord?.();
       if (!VoiceEngine.isLiveConnected) {
         await VoiceEngine.toggleVoiceSession();
       }
     });
 
+    const confirmSub = ariaBackgroundEmitter?.addListener(
+      'AriaFloatingConfirmResult',
+      ({ approved }) => {
+        VoiceEngine.resolveConfirmation(Boolean(approved));
+      },
+    );
+
+    const checkConnectivity = async () => {
+      try {
+        const status = await NativeDeviceControl.getDeviceStatus();
+        setIsOnline(Boolean(status?.isOnline));
+      } catch {
+        // keep last state
+      }
+    };
+    checkConnectivity();
+    const netTimer = setInterval(checkConnectivity, 5000);
+
     return () => {
       unsub();
       bgSub?.remove();
       wakeSub?.remove();
+      confirmSub?.remove();
+      clearInterval(netTimer);
+      if (stillDebounceRef.current) clearTimeout(stillDebounceRef.current);
+      NativeBackground.stopForegroundWakeWord?.();
     };
   }, []);
+
+  useEffect(() => {
+    let timer = null;
+    if (
+      !isBackgroundMode &&
+      voiceState === VOICE_STATES.IDLE &&
+      !VoiceEngine.isLiveConnected
+    ) {
+      timer = setTimeout(() => {
+        NativeBackground.startForegroundWakeWord?.();
+      }, 650);
+    } else {
+      NativeBackground.stopForegroundWakeWord?.();
+    }
+    return () => {
+      if (timer) clearTimeout(timer);
+    };
+  }, [isBackgroundMode, voiceState]);
 
   useEffect(() => {
     if (
@@ -145,16 +200,9 @@ export default function HomeScreen({ isBackgroundMode }) {
     }
   };
 
-  const handleMicPress = () => {
+  const handleMicPress = async () => {
+    await NativeBackground.stopForegroundWakeWord?.();
     VoiceEngine.toggleVoiceSession();
-  };
-
-  const handleSendTyped = async () => {
-    const cmd = typedCommand.trim();
-    if (!cmd) return;
-    setTypedCommand('');
-    setShowTextInput(false);
-    await VoiceEngine.processTextCommand(cmd, { speakReply: true });
   };
 
   const isListening =
@@ -196,8 +244,7 @@ export default function HomeScreen({ isBackgroundMode }) {
             <AriaLogoBadge size={44} />
             <View style={styles.brandTextWrap}>
               <Text style={styles.brandTitle}>ARIA</Text>
-              <Text style={styles.brandSub}>Your Personal Assistant</Text>
-              <View style={styles.brandUnderline} />
+              <Text style={styles.brandSub}>Mrinal&apos;s Personal Assistant</Text>
             </View>
           </View>
 
@@ -211,16 +258,10 @@ export default function HomeScreen({ isBackgroundMode }) {
               />
               <Text style={styles.pillText}>{isOnline ? 'Online' : 'Offline'}</Text>
             </View>
-            <View style={styles.proPill}>
-              <CrownIcon size={13} color="#FBBF24" />
-              <Text style={styles.proText}>Pro</Text>
-            </View>
           </View>
         </View>
 
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={styles.bottomSection}>
+        <View style={styles.bottomSection}>
           {/* Compact Task Progress Panel */}
           {activePlan && activePlan.steps?.length > 0 && (
             <View style={styles.planCard}>
@@ -258,57 +299,6 @@ export default function HomeScreen({ isBackgroundMode }) {
                   </View>
                 );
               })}
-            </View>
-          )}
-
-          {/* Confirmation Card when sensitive action needs user approval */}
-          {confirmation && (
-            <View style={styles.confirmCard}>
-              <Text style={styles.confirmTitle}>Confirmation Required</Text>
-              <Text style={styles.confirmText}>{confirmation.prompt}</Text>
-              <View style={styles.confirmActions}>
-                <TouchableOpacity
-                  style={styles.cancelBtn}
-                  onPress={() => VoiceEngine.resolveConfirmation(false)}>
-                  <Text style={styles.cancelBtnText}>Cancel</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.approveBtn}
-                  onPress={() => VoiceEngine.resolveConfirmation(true)}>
-                  <Text style={styles.approveBtnText}>Confirm & Execute</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          )}
-
-          {/* Greeting / Response Bubble */}
-          <TouchableOpacity
-            activeOpacity={0.9}
-            onPress={() => setShowTextInput((prev) => !prev)}
-            style={styles.bubbleRow}>
-            <AriaLogoBadge size={42} />
-            <View style={styles.chatBubble}>
-              <Text style={styles.chatText} numberOfLines={4}>
-                {bubbleText}
-              </Text>
-            </View>
-          </TouchableOpacity>
-
-          {/* Optional quick text input */}
-          {showTextInput && (
-            <View style={styles.textInputBar}>
-              <TextInput
-                style={styles.textInput}
-                value={typedCommand}
-                onChangeText={setTypedCommand}
-                placeholder={`Ask ARIA anything, ${userName}...`}
-                placeholderTextColor="#94A3B8"
-                onSubmitEditing={handleSendTyped}
-                returnKeyType="send"
-              />
-              <TouchableOpacity style={styles.sendBtn} onPress={handleSendTyped}>
-                <Text style={styles.sendBtnText}>Send</Text>
-              </TouchableOpacity>
             </View>
           )}
 
@@ -367,7 +357,7 @@ export default function HomeScreen({ isBackgroundMode }) {
             <Text style={styles.bgRunBtnText}>CLOSE THE APP &amp; RUN IN BACKGROUND</Text>
             <Text style={styles.bgStatusSub}>{bgStatusLabel}</Text>
           </TouchableOpacity>
-        </KeyboardAvoidingView>
+        </View>
       </SafeAreaView>
     </View>
   );

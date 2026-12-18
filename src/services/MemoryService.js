@@ -2,6 +2,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const MEMORIES_KEY = 'aria_user_memories_v1';
 const CONVERSATION_KEY = 'aria_conversation_history_v1';
+const SESSIONS_KEY = 'aria_chat_sessions_v1';
+const ACTIVE_SESSION_KEY = 'aria_active_session_id_v1';
 
 class MemoryService {
   async getMemories() {
@@ -35,6 +37,77 @@ class MemoryService {
     return updated;
   }
 
+  async getChatSessions() {
+    try {
+      const raw = await AsyncStorage.getItem(SESSIONS_KEY);
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async getActiveSessionId() {
+    let id = await AsyncStorage.getItem(ACTIVE_SESSION_KEY);
+    if (!id) {
+      id = `chat_${Date.now()}`;
+      await AsyncStorage.setItem(ACTIVE_SESSION_KEY, id);
+    }
+    return id;
+  }
+
+  async syncActiveSession(messages) {
+    if (!messages || messages.length === 0) return;
+    const activeId = await this.getActiveSessionId();
+    const sessions = await this.getChatSessions();
+    const firstUser = messages.find((m) => m.role === 'user');
+    const title = (firstUser?.text || messages[0]?.text || 'ARIA Chat').slice(0, 48);
+    const updatedSession = {
+      id: activeId,
+      title,
+      updatedAt: new Date().toISOString(),
+      messages: messages.slice(-60),
+    };
+    const others = sessions.filter((s) => s.id !== activeId);
+    const nextSessions = [updatedSession, ...others].slice(0, 30);
+    await AsyncStorage.setItem(SESSIONS_KEY, JSON.stringify(nextSessions));
+  }
+
+  async startNewChatSession() {
+    const current = await this.getConversationHistory();
+    if (current.length > 0) {
+      await this.syncActiveSession(current);
+    }
+    const newId = `chat_${Date.now()}`;
+    await AsyncStorage.setItem(ACTIVE_SESSION_KEY, newId);
+    await AsyncStorage.removeItem(CONVERSATION_KEY);
+    return { sessionId: newId, messages: [] };
+  }
+
+  async openChatSession(sessionId) {
+    const current = await this.getConversationHistory();
+    if (current.length > 0) {
+      await this.syncActiveSession(current);
+    }
+    const sessions = await this.getChatSessions();
+    const target = sessions.find((s) => s.id === sessionId);
+    if (!target) return [];
+    await AsyncStorage.setItem(ACTIVE_SESSION_KEY, target.id);
+    await AsyncStorage.setItem(CONVERSATION_KEY, JSON.stringify(target.messages || []));
+    return target.messages || [];
+  }
+
+  async deleteChatSession(sessionId) {
+    const sessions = await this.getChatSessions();
+    const next = sessions.filter((s) => s.id !== sessionId);
+    await AsyncStorage.setItem(SESSIONS_KEY, JSON.stringify(next));
+    const activeId = await AsyncStorage.getItem(ACTIVE_SESSION_KEY);
+    if (activeId === sessionId) {
+      await AsyncStorage.removeItem(CONVERSATION_KEY);
+      await AsyncStorage.setItem(ACTIVE_SESSION_KEY, `chat_${Date.now()}`);
+    }
+    return next;
+  }
+
   async getConversationHistory() {
     try {
       const raw = await AsyncStorage.getItem(CONVERSATION_KEY);
@@ -55,11 +128,17 @@ class MemoryService {
     };
     const updated = [...history, entry].slice(-60);
     await AsyncStorage.setItem(CONVERSATION_KEY, JSON.stringify(updated));
+    await this.syncActiveSession(updated);
     return updated;
   }
 
   async clearConversationHistory() {
-    await AsyncStorage.removeItem(CONVERSATION_KEY);
+    const activeId = await AsyncStorage.getItem(ACTIVE_SESSION_KEY);
+    if (activeId) {
+      await this.deleteChatSession(activeId);
+    } else {
+      await AsyncStorage.removeItem(CONVERSATION_KEY);
+    }
     return [];
   }
 }

@@ -15,17 +15,15 @@ import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import FirstLaunchScreen from './src/screens/FirstLaunchScreen';
 import HomeScreen from './src/screens/HomeScreen';
 import MemoryScreen from './src/screens/MemoryScreen';
-import FileScreen from './src/screens/FileScreen';
-import LockScreen from './src/screens/LockScreen';
-import PermissionScreen from './src/screens/PermissionScreen';
+import ChatHistoryScreen from './src/screens/ChatHistoryScreen';
+import LogsScreen from './src/screens/LogsScreen';
 import SettingsScreen from './src/screens/SettingsScreen';
 
 import {
-  FileIcon,
+  ChatHistoryIcon,
   HomeIcon,
-  LockIcon,
+  LogsIcon,
   MemoryIcon,
-  PermissionIcon,
   SettingsIcon,
 } from './src/components/AriaIcons';
 import GeminiService from './src/services/GeminiService';
@@ -56,9 +54,8 @@ const ONBOARDING_KEY = 'aria_first_launch_done_v1';
 const TAB_ICONS = {
   Home: HomeIcon,
   Memory: MemoryIcon,
-  File: FileIcon,
-  Lock: LockIcon,
-  Permission: PermissionIcon,
+  Chat: ChatHistoryIcon,
+  Logs: LogsIcon,
   Settings: SettingsIcon,
 };
 
@@ -122,7 +119,7 @@ export default function App() {
         const settings = await GeminiService.getSettings();
         if (nextState === 'background' || nextState === 'inactive') {
           setIsBackgroundMode(true);
-          if (settings.backgroundModeEnabled) {
+          if (settings.backgroundModeEnabled !== false) {
             const bgStatus = await NativeBackground.getStatus();
             if (!bgStatus.isRunning) {
               await NativeBackground.startBackgroundMode(
@@ -169,9 +166,8 @@ export default function App() {
               {() => <HomeScreen isBackgroundMode={isBackgroundMode} />}
             </Tab.Screen>
             <Tab.Screen name="Memory" component={MemoryScreen} />
-            <Tab.Screen name="File" component={FileScreen} />
-            <Tab.Screen name="Lock" component={LockScreen} />
-            <Tab.Screen name="Permission" component={PermissionScreen} />
+            <Tab.Screen name="Chat" component={ChatHistoryScreen} />
+            <Tab.Screen name="Logs" component={LogsScreen} />
             <Tab.Screen name="Settings" component={SettingsScreen} />
           </Tab.Navigator>
         </NavigationContainer>

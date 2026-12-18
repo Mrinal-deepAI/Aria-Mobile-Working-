@@ -6,6 +6,7 @@ const {
   AriaDeviceControl,
   AriaLiveAudio,
   AriaBackground,
+  AriaMediaProjection,
 } = NativeModules;
 
 export const ariaAudioEmitter = AriaLiveAudio
@@ -43,8 +44,13 @@ export const NativeDeviceControl = {
     const raw = await AriaDeviceControl.searchContacts(query);
     return JSON.parse(raw);
   },
-  openWhatsAppChat: (phoneNumber, message, autoSend = false) =>
-    AriaDeviceControl.openWhatsAppChat(phoneNumber || '', message || '', Boolean(autoSend)),
+  openWhatsAppChat: (phoneNumber, contactName, message, autoSend = false) =>
+    AriaDeviceControl.openWhatsAppChat(
+      phoneNumber || '',
+      contactName || '',
+      message || '',
+      Boolean(autoSend),
+    ),
   openYouTube: (query, videoUrl = '', autoPlay = true) =>
     AriaDeviceControl.openYouTube(query || '', videoUrl || '', Boolean(autoPlay)),
   openInstagram: (username = '') => AriaDeviceControl.openInstagram(username),
@@ -54,7 +60,8 @@ export const NativeDeviceControl = {
     AriaDeviceControl.makePhoneCall(phoneNumber, directCall),
   sendSms: (phoneNumber, message, directSend = false) =>
     AriaDeviceControl.sendSms(phoneNumber, message, directSend),
-  openCameraCapture: () => AriaDeviceControl.openCameraCapture(),
+  openCameraCapture: (actionType = 'open') =>
+    AriaDeviceControl.openCameraCapture(actionType || 'open'),
   setFlashlight: (enabled) => AriaDeviceControl.setFlashlight(Boolean(enabled)),
   adjustVolume: (direction) => AriaDeviceControl.adjustVolume(direction),
   mediaControl: (action) => AriaDeviceControl.mediaControl(action),
@@ -125,5 +132,14 @@ export const NativeBackground = {
   updateFloatingTasks: (planJson) =>
     AriaBackground.updateFloatingTasks(planJson),
   minimizeAppToBackground: () => AriaBackground.minimizeAppToBackground(),
+  startForegroundWakeWord: () => AriaBackground.startForegroundWakeWord(),
+  stopForegroundWakeWord: () => AriaBackground.stopForegroundWakeWord(),
   getStatus: () => AriaBackground.getStatus(),
+};
+
+export const NativeScreenCapture = {
+  isReady: () => AriaMediaProjection.isReady(),
+  requestPermission: () => AriaMediaProjection.requestPermission(),
+  captureBase64: () => AriaMediaProjection.captureScreenBase64(),
+  stop: () => AriaMediaProjection.stop(),
 };
