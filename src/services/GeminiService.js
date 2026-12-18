@@ -37,8 +37,47 @@ export const ARIA_TOOL_DECLARATIONS = [
     },
   },
   {
+    name: 'web_research',
+    description:
+      'Search the live web using the backend Google Search API for any general question, latest news, weather, facts, or quick research WITHOUT opening Chrome or YouTube.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        query: { type: 'STRING', description: 'Search query or question to research' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'chrome_control',
+    description:
+      'Open Google Chrome to search or visit a website, and optionally perform multi-step actions inside Chrome (read page, click links, scroll, fill inputs).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        url_or_query: { type: 'STRING', description: 'Website URL or Google search query' },
+        goal: { type: 'STRING', description: 'Optional multi-step UI goal to execute inside Chrome after opening' },
+      },
+      required: ['url_or_query'],
+    },
+  },
+  {
+    name: 'shop_and_checkout',
+    description:
+      'Open Amazon, Flipkart, or Meesho, search for a product, click Buy Now, and select the requested payment method. Stops before placing the final order to ask user confirmation.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        platform: { type: 'STRING', description: 'One of: amazon, flipkart, meesho' },
+        product: { type: 'STRING', description: 'Product name to search and buy' },
+        payment_method: { type: 'STRING', description: 'Payment method (e.g. UPI, Cash on Delivery, Card)' },
+      },
+      required: ['platform', 'product'],
+    },
+  },
+  {
     name: 'youtube_play_or_search',
-    description: 'Search or play music/videos on YouTube.',
+    description: 'ONLY use when the user explicitly asks to open YouTube or play a song/video on YouTube.',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -94,27 +133,40 @@ export const ARIA_TOOL_DECLARATIONS = [
   },
   {
     name: 'camera_capture',
-    description: 'Open Android camera, take/capture a photo, or flip/switch front and rear camera.',
+    description: 'Open Android camera, take/capture a photo, flip/switch front and rear camera, or record a video.',
     parameters: {
       type: 'OBJECT',
       properties: {
         action: {
           type: 'STRING',
-          description: 'One of: open, capture, flip',
+          description: 'One of: open, capture, flip, video',
         },
       },
     },
   },
   {
+    name: 'automate_app_task',
+    description:
+      'Open any installed Android app (Instagram, Facebook, ChatGPT, Spotify, gCMOB, Voice Recorder, etc.) and perform a multi-step UI goal inside it (search people, view/like/comment/repost stories, create posts, type prompts, play songs, open camera feeds).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        app_name: { type: 'STRING', description: 'Target application name (e.g. Instagram, Facebook, ChatGPT, Spotify, gCMOB, Recorder)' },
+        goal: { type: 'STRING', description: 'Detailed goal to execute inside the app after opening it' },
+      },
+      required: ['app_name', 'goal'],
+    },
+  },
+  {
     name: 'device_control',
     description:
-      'Control device functions: flashlight (on/off), volume (up/down/mute), media (play/pause/next/previous), or open settings (wifi/bluetooth/display/notifications/accessibility/general), or check status.',
+      'Control device functions: flashlight (on/off), speaker (on/off), volume (up/down/mute), media (play/pause/next/previous), or open settings (wifi/bluetooth/display/notifications/accessibility/general), or check status.',
     parameters: {
       type: 'OBJECT',
       properties: {
         category: {
           type: 'STRING',
-          description: 'One of: flashlight, volume, media, settings, status',
+          description: 'One of: flashlight, speaker, volume, media, settings, status',
         },
         value: {
           type: 'STRING',
@@ -139,6 +191,31 @@ export const ARIA_TOOL_DECLARATIONS = [
           type: 'STRING',
           description: 'Text to click, direction to scroll (up/down), text to type, or multi-step goal for automate',
         },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'quick_reply_notification',
+    description:
+      'Instantly reply to the latest WhatsApp or SMS notification from the notification shade without opening the app.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        reply_text: { type: 'STRING', description: 'Reply message text' },
+      },
+      required: ['reply_text'],
+    },
+  },
+  {
+    name: 'incoming_call_action',
+    description:
+      'Answer or reject an incoming phone call, and optionally put the answered call on speakerphone.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        action: { type: 'STRING', description: 'One of: answer, reject' },
+        speaker: { type: 'BOOLEAN', description: 'Set true ONLY if user asks for speakerphone' },
       },
       required: ['action'],
     },
@@ -206,6 +283,7 @@ class GeminiService {
           edgeLightingEnabled: true,
           edgeLightingIntensity: 1.0,
           confirmSensitiveActions: true,
+          smsInformationEnabled: true,
           geminiModel: DEFAULT_GEMINI_MODEL,
         };
       }
@@ -277,7 +355,12 @@ class GeminiService {
       `Current Device Clock: ${nowStr}.\n` +
       `Rules:\n` +
       `1. Language matching: If the user speaks or writes in Bengali, reply naturally in fluent, conversational Bengali (e.g., "ঠিক আছে, তোমার জন্য গানটি খুঁজছি।"). If Hindi, reply in Hindi. If English, reply in English.\n` +
-      `2. Whenever the user asks to perform a device action (open apps, WhatsApp, YouTube, Instagram, Maps, calls, SMS, camera, flashlight, volume, settings, screen reading) or asks for the current time/date/day, ALWAYS call the appropriate tool (use get_current_time for time/date).\n` +
+      `2. Tool routing rules:\n` +
+      `   - For ANY general question, latest news, weather, or quick research: ALWAYS call web_research (do NOT open Chrome or YouTube).\n` +
+      `   - For opening a website or searching in a browser: call chrome_control (NEVER open YouTube for web/news searches).\n` +
+      `   - ONLY call youtube_play_or_search when the user explicitly mentions YouTube or asks to play a song/video.\n` +
+      `   - For Amazon, Flipkart, or Meesho shopping: call shop_and_checkout (always stop before placing order for user confirmation).\n` +
+      `   - For time/date/day: call get_current_time.\n` +
       `3. NEVER claim an action succeeded unless the tool response confirms it.\n` +
       `4. Keep spoken responses natural, concise, warm, and human-like—never robotic.${memoryBlock}`
     );
@@ -513,6 +596,57 @@ class GeminiService {
       return JSON.parse(raw);
     } catch (e) {
       return { action: 'fail', reason: e.message };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async searchWebViaGeminiApi(query) {
+    const key = await this.getApiKey();
+    if (!key) return { success: false, message: 'API key missing.' };
+    const settings = await this.getSettings();
+    const model = settings.geminiModel || DEFAULT_GEMINI_MODEL;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 14000);
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
+        key,
+      )}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: `Answer concisely and accurately in the user's language using live Google Search: ${query}`,
+                },
+              ],
+            },
+          ],
+          tools: [{ google_search: {} }],
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        return { success: false, message: json?.error?.message || 'Web research failed.' };
+      }
+      await this.recordUsage(json.usageMetadata, null);
+      const text = (json?.candidates?.[0]?.content?.parts || [])
+        .filter((p) => p.text)
+        .map((p) => p.text)
+        .join('\n')
+        .trim();
+      return {
+        success: Boolean(text),
+        message: text || 'No live results found.',
+      };
+    } catch (e) {
+      return { success: false, message: e.message };
     } finally {
       clearTimeout(timer);
     }

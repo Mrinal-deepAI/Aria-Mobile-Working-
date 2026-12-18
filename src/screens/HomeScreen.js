@@ -7,12 +7,13 @@ import {
   Animated,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useIsFocused } from '@react-navigation/native';
 import LinearGradient from 'react-native-linear-gradient';
 import AriaVideoStage from '../components/AriaVideoStage';
 import { AriaLogoBadge, MicIcon } from '../components/AriaIcons';
 import VoiceEngine, { VOICE_STATES } from '../services/VoiceEngine';
 import GeminiService from '../services/GeminiService';
-import { TASK_STATES } from '../services/DeviceActionEngine';
+import DeviceActionEngine, { TASK_STATES } from '../services/DeviceActionEngine';
 import { PLAN_STATUS } from '../services/TaskPlanner';
 import {
   ariaBackgroundEmitter,
@@ -24,6 +25,7 @@ const LEFT_BARS = [4, 8, 14, 10, 20, 14, 24, 18, 12, 7];
 const RIGHT_BARS = [7, 12, 18, 24, 14, 20, 10, 14, 8, 4];
 
 export default function HomeScreen({ isBackgroundMode }) {
+  const isFocused = useIsFocused();
   const [animState, setAnimState] = useState('still');
   const [voiceState, setVoiceState] = useState(VOICE_STATES.IDLE);
   const [taskState, setTaskState] = useState(TASK_STATES.IDLE);
@@ -112,8 +114,34 @@ export default function HomeScreen({ isBackgroundMode }) {
 
     const confirmSub = ariaBackgroundEmitter?.addListener(
       'AriaFloatingConfirmResult',
-      ({ approved }) => {
-        VoiceEngine.resolveConfirmation(Boolean(approved));
+      async ({ approved }) => {
+        if (DeviceActionEngine.pendingOrderCheckout) {
+          const res = await DeviceActionEngine.resolvePendingOrder(Boolean(approved));
+          if (res?.message) await VoiceEngine.speakNaturally(res.message);
+        } else {
+          VoiceEngine.resolveConfirmation(Boolean(approved));
+        }
+      },
+    );
+
+    const incomingMsgSub = ariaBackgroundEmitter?.addListener(
+      'AriaIncomingMessage',
+      async ({ title, text }) => {
+        const s = await GeminiService.getSettings();
+        if (s.smsInformationEnabled !== false && (title || text)) {
+          await VoiceEngine.speakNaturally(
+            `${title || 'Someone'} থেকে মেসেজ এসেছে: ${text || ''}`,
+          );
+        }
+      },
+    );
+
+    const incomingCallSub = ariaBackgroundEmitter?.addListener(
+      'AriaIncomingCall',
+      async ({ title }) => {
+        await VoiceEngine.speakNaturally(
+          `${title || 'Unknown'} থেকে কল এসেছে। রিসিভ করবো নাকি কেটে দেবো?`,
+        );
       },
     );
 
@@ -133,6 +161,8 @@ export default function HomeScreen({ isBackgroundMode }) {
       bgSub?.remove();
       wakeSub?.remove();
       confirmSub?.remove();
+      incomingMsgSub?.remove();
+      incomingCallSub?.remove();
       clearInterval(netTimer);
       if (stillDebounceRef.current) clearTimeout(stillDebounceRef.current);
       NativeBackground.stopForegroundWakeWord?.();
@@ -227,7 +257,10 @@ export default function HomeScreen({ isBackgroundMode }) {
   return (
     <View style={styles.root}>
       {/* Fullscreen Animated Video Stage */}
-      <AriaVideoStage state={animState} isBackgroundMode={isBackgroundMode} />
+      <AriaVideoStage
+        state={animState}
+        isBackgroundMode={isBackgroundMode || !isFocused}
+      />
 
       {/* Subtle bottom gradient for legibility matching App Main UI.jpeg */}
       <LinearGradient

@@ -3,6 +3,7 @@ package com.ariaapp
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.SurfaceTexture
 import android.view.TextureView
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
@@ -29,6 +30,35 @@ class AriaAvatarContainer(context: Context) : FrameLayout(context) {
 
     init {
         setBackgroundColor(Color.parseColor("#060A18"))
+        textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(surface: SurfaceTexture, w: Int, h: Int) {
+                if (!isPausedBg) {
+                    if (player == null) {
+                        initPlayer()
+                    } else {
+                        player?.setVideoTextureView(textureView)
+                        player?.playWhenReady = true
+                        player?.play()
+                    }
+                }
+                applyCenterCropTransform()
+            }
+
+            override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, w: Int, h: Int) {
+                applyCenterCropTransform()
+            }
+
+            override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                try {
+                    player?.clearVideoTextureView(textureView)
+                } catch (_: Exception) {
+                }
+                return true
+            }
+
+            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
+        }
+
         addView(
             textureView,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
@@ -64,6 +94,19 @@ class AriaAvatarContainer(context: Context) : FrameLayout(context) {
         }
         player = exo
         seekToState(currentState)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (!isPausedBg) {
+            if (player == null) {
+                initPlayer()
+            } else {
+                player?.setVideoTextureView(textureView)
+                player?.playWhenReady = true
+                player?.play()
+            }
+        }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -122,6 +165,7 @@ class AriaAvatarContainer(context: Context) : FrameLayout(context) {
             if (player == null) {
                 initPlayer()
             } else {
+                player?.setVideoTextureView(textureView)
                 player?.playWhenReady = true
                 player?.play()
             }
@@ -138,7 +182,9 @@ class AriaAvatarContainer(context: Context) : FrameLayout(context) {
     }
 
     override fun onDetachedFromWindow() {
-        releasePlayer()
+        // Pause when detached from tab/window; full release happens in onDropViewInstance
+        player?.playWhenReady = false
+        player?.pause()
         super.onDetachedFromWindow()
     }
 }

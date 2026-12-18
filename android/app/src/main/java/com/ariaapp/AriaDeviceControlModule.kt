@@ -42,7 +42,10 @@ class AriaDeviceControlModule(reactContext: ReactApplicationContext) :
         "whatsapp" to "com.whatsapp",
         "whatsapp business" to "com.whatsapp.w4b",
         "youtube" to "com.google.android.youtube",
+        "yt music" to "com.google.android.apps.youtube.music",
+        "youtube music" to "com.google.android.apps.youtube.music",
         "instagram" to "com.instagram.android",
+        "facebook" to "com.facebook.katana",
         "google maps" to "com.google.android.apps.maps",
         "maps" to "com.google.android.apps.maps",
         "chrome" to "com.android.chrome",
@@ -51,6 +54,13 @@ class AriaDeviceControlModule(reactContext: ReactApplicationContext) :
         "settings" to "com.android.settings",
         "gmail" to "com.google.android.gm",
         "spotify" to "com.spotify.music",
+        "chatgpt" to "com.openai.chatgpt",
+        "amazon" to "in.amazon.mShop.android.shopping",
+        "flipkart" to "com.flipkart.android",
+        "meesho" to "com.meesho.supply",
+        "gcmob" to "com.mm.android.direct.gdmssphone",
+        "recorder" to "com.google.android.apps.recorder",
+        "voice recorder" to "com.google.android.apps.recorder",
         "telegram" to "org.telegram.messenger"
     )
 
@@ -157,33 +167,72 @@ class AriaDeviceControlModule(reactContext: ReactApplicationContext) :
             return
         }
         try {
-            val arr = JSONArray()
+            val allContacts = ArrayList<Pair<String, String>>()
             val cursor = ctx.contentResolver.query(
                 ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
                 arrayOf(
                     ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
                     ContactsContract.CommonDataKinds.Phone.NUMBER
                 ),
-                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?",
-                arrayOf("%$query%"),
+                null,
+                null,
                 "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC"
             )
             cursor?.use {
                 val nameIdx = it.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
                 val numIdx = it.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
-                var count = 0
-                while (it.moveToNext() && count < 15) {
+                while (it.moveToNext()) {
+                    val name = it.getString(nameIdx) ?: ""
+                    val phone = it.getString(numIdx) ?: ""
+                    if (name.isNotBlank() && phone.isNotBlank()) {
+                        allContacts.add(Pair(name, phone))
+                    }
+                }
+            }
+
+            val q = query.trim().lowercase()
+            val scored = allContacts.map { (name, phone) ->
+                val lower = name.lowercase()
+                val score = when {
+                    lower == q -> 0
+                    lower.contains(q) -> 1
+                    else -> 2 + levenshtein(q, lower)
+                }
+                Triple(score, name, phone)
+            }.sortedBy { it.first }
+
+            val arr = JSONArray()
+            for ((score, name, phone) in scored.take(10)) {
+                // Accept exact, substring, or reasonably close fuzzy match
+                if (score <= 2 + maxOf(2, q.length / 2)) {
                     val obj = JSONObject()
-                    obj.put("name", it.getString(nameIdx) ?: "")
-                    obj.put("phone", it.getString(numIdx) ?: "")
+                    obj.put("name", name)
+                    obj.put("phone", phone)
+                    obj.put("fuzzyScore", score)
                     arr.put(obj)
-                    count++
                 }
             }
             promise.resolve(arr.toString())
         } catch (e: Exception) {
             promise.reject("CONTACTS_ERROR", e.message, e)
         }
+    }
+
+    private fun levenshtein(a: String, b: String): Int {
+        if (a.isEmpty()) return b.length
+        if (b.isEmpty()) return a.length
+        val dp = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            var prev = i - 1
+            dp[0] = i
+            for (j in 1..b.length) {
+                val temp = dp[j]
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                dp[j] = minOf(dp[j] + 1, dp[j - 1] + 1, prev + cost)
+                prev = temp
+            }
+        }
+        return dp[b.length]
     }
 
     @ReactMethod
@@ -435,7 +484,18 @@ class AriaDeviceControlModule(reactContext: ReactApplicationContext) :
                 return
             }
             ctx.startActivity(intent)
-            verifyForegroundPackage("com.google.android.apps.maps", "Google Maps", promise)
+            Handler(Looper.getMainLooper()).postDelayed({
+                val svc = AriaAccessibilityService.instance
+                svc?.clickByText("Start")
+                val fgPkg = AriaAccessibilityService.currentForegroundPackage
+                val map = Arguments.createMap().apply {
+                    putBoolean("success", true)
+                    putBoolean("verifiedForeground", fgPkg.contains("maps", ignoreCase = true))
+                    putString("packageName", "com.google.android.apps.maps")
+                    putString("message", "Google Maps driving navigation started for $destination.")
+                }
+                promise.resolve(map)
+            }, 2200)
         } catch (e: Exception) {
             promise.resolve(makeResult(false, "Failed to start Maps navigation: ${e.message}", null))
         }
@@ -513,7 +573,12 @@ class AriaDeviceControlModule(reactContext: ReactApplicationContext) :
                 return
             }
 
-            val intent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).apply {
+            val actionIntent = if (act == "video") {
+                MediaStore.ACTION_VIDEO_CAPTURE
+            } else {
+                MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA
+            }
+            val intent = Intent(actionIntent).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             if (intent.resolveActivity(ctx.packageManager) == null) {
@@ -568,6 +633,64 @@ class AriaDeviceControlModule(reactContext: ReactApplicationContext) :
             promise.resolve(makeResult(true, "Flashlight turned ${if (enabled) "on" else "off"}.", null))
         } catch (e: Exception) {
             promise.resolve(makeResult(false, "Flashlight unavailable: ${e.message}", null))
+        }
+    }
+
+    @ReactMethod
+    fun setSpeakerphone(enabled: Boolean, promise: Promise) {
+        try {
+            val am = reactApplicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            @Suppress("DEPRECATION")
+            am.isSpeakerphoneOn = enabled
+            promise.resolve(makeResult(true, "Speakerphone turned ${if (enabled) "on" else "off"}.", null))
+        } catch (e: Exception) {
+            promise.resolve(makeResult(false, "Speakerphone control failed: ${e.message}", null))
+        }
+    }
+
+    @ReactMethod
+    fun openChrome(urlOrQuery: String, promise: Promise) {
+        try {
+            val ctx = reactApplicationContext
+            val raw = urlOrQuery.trim()
+            val targetUrl = when {
+                raw.isBlank() -> "https://www.google.com"
+                raw.startsWith("http://", true) || raw.startsWith("https://", true) -> raw
+                !raw.contains(" ") && raw.contains(".") -> "https://$raw"
+                else -> "https://www.google.com/search?q=${URLEncoder.encode(raw, "UTF-8")}"
+            }
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).apply {
+                setPackage("com.android.chrome")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (intent.resolveActivity(ctx.packageManager) == null) {
+                intent.setPackage(null)
+            }
+            ctx.startActivity(intent)
+            verifyForegroundPackage("com.android.chrome", "Chrome", promise)
+        } catch (e: Exception) {
+            promise.resolve(makeResult(false, "Chrome error: ${e.message}", null))
+        }
+    }
+
+    @ReactMethod
+    fun openSpotify(query: String, promise: Promise) {
+        try {
+            val ctx = reactApplicationContext
+            val encoded = URLEncoder.encode(query, "UTF-8")
+            val uri = if (query.isNotBlank()) Uri.parse("spotify:search:$encoded") else Uri.parse("spotify:")
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                setPackage("com.spotify.music")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (intent.resolveActivity(ctx.packageManager) == null) {
+                promise.resolve(makeResult(false, "Spotify is not installed on this device.", null))
+                return
+            }
+            ctx.startActivity(intent)
+            verifyForegroundPackage("com.spotify.music", "Spotify", promise)
+        } catch (e: Exception) {
+            promise.resolve(makeResult(false, "Spotify error: ${e.message}", null))
         }
     }
 
@@ -667,6 +790,52 @@ class AriaDeviceControlModule(reactContext: ReactApplicationContext) :
         } catch (e: Exception) {
             promise.reject("DEVICE_STATUS_ERROR", e.message, e)
         }
+    }
+
+    @ReactMethod
+    fun sendNotificationQuickReply(replyText: String, promise: Promise) {
+        val ok = AriaNotificationListenerService.sendQuickReply(replyText)
+        promise.resolve(
+            makeResult(
+                ok,
+                if (ok) "Quick reply \"$replyText\" sent via notification."
+                else "No active notification quick-reply action available.",
+                null
+            )
+        )
+    }
+
+    @ReactMethod
+    fun handleIncomingCallAction(action: String, useSpeaker: Boolean, promise: Promise) {
+        val svc = AriaAccessibilityService.instance
+        if (svc == null) {
+            promise.resolve(makeResult(false, "Accessibility Service is required to answer or reject calls.", null))
+            return
+        }
+        val act = action.trim().lowercase()
+        val clicked = if (act == "reject" || act == "decline") {
+            svc.clickByText("Decline") || svc.clickByText("Reject") || svc.clickByText("Dismiss")
+        } else {
+            svc.clickByText("Answer") || svc.clickByText("Accept")
+        }
+        if (clicked && (act == "answer" || act == "accept")) {
+            val am = reactApplicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            @Suppress("DEPRECATION")
+            am.isSpeakerphoneOn = useSpeaker
+        }
+        promise.resolve(
+            makeResult(
+                clicked,
+                if (clicked) {
+                    if (act == "reject" || act == "decline") "Call rejected."
+                    else if (useSpeaker) "Call answered on speaker."
+                    else "Call answered."
+                } else {
+                    "Could not find call $act button on screen."
+                },
+                null
+            )
+        )
     }
 
     @ReactMethod

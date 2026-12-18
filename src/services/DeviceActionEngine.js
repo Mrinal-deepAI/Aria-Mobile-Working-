@@ -1,5 +1,9 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { NativeDeviceControl, NativeScreenCapture } from '../native/AriaNative';
+import {
+  NativeBackground,
+  NativeDeviceControl,
+  NativeScreenCapture,
+} from '../native/AriaNative';
 import MemoryService from './MemoryService';
 import GeminiService from './GeminiService';
 import { createExecutionPlan, PLAN_STATUS } from './TaskPlanner';
@@ -22,9 +26,24 @@ export const TASK_STATES = {
 const SENSITIVE_TOOLS = new Set([
   'delete_file',
   'move_file',
+  'place_order_confirm',
 ]);
 
 class DeviceActionEngine {
+  constructor() {
+    this.pendingOrderCheckout = null;
+  }
+
+  async resolvePendingOrder(approved) {
+    const order = this.pendingOrderCheckout;
+    this.pendingOrderCheckout = null;
+    if (!order) return null;
+    if (!approved) {
+      return { success: true, message: 'Order placement cancelled.' };
+    }
+    return this.executeTool('shop_and_checkout', order, { confirmed: true });
+  }
+
   async getTaskLogs() {
     try {
       const raw = await AsyncStorage.getItem(TASK_LOGS_KEY);
@@ -54,6 +73,8 @@ class DeviceActionEngine {
         return `Delete file "${args.path || args.name || 'selected file'}"?`;
       case 'move_file':
         return `Move "${args.source || 'file'}" to "${args.destination || 'target'}"?`;
+      case 'place_order_confirm':
+        return `Place order on ${args.platform} for "${args.product}" (${args.payment_method || 'selected payment'})?`;
       default:
         return `Confirm ${toolName}?`;
     }
@@ -214,6 +235,8 @@ class DeviceActionEngine {
           const val = (args.value || '').toLowerCase();
           if (cat === 'flashlight') {
             result = await NativeDeviceControl.setFlashlight(val === 'on' || val === 'true');
+          } else if (cat === 'speaker') {
+            result = await NativeDeviceControl.setSpeakerphone(val === 'on' || val === 'true');
           } else if (cat === 'volume') {
             result = await NativeDeviceControl.adjustVolume(val || 'up');
           } else if (cat === 'media') {
@@ -232,6 +255,149 @@ class DeviceActionEngine {
           }
           updateStep(1, result.success ? PLAN_STATUS.COMPLETED : PLAN_STATUS.FAILED);
           updateStep(2, result.success ? PLAN_STATUS.COMPLETED : PLAN_STATUS.FAILED);
+          break;
+        }
+        case 'web_research': {
+          updateStep(1, PLAN_STATUS.IN_PROGRESS);
+          onProgress?.(`Researching "${args.query || ''}"...`);
+          result = await GeminiService.searchWebViaGeminiApi(args.query || '');
+          updateStep(1, result.success ? PLAN_STATUS.COMPLETED : PLAN_STATUS.FAILED, result.message);
+          updateStep(2, result.success ? PLAN_STATUS.COMPLETED : PLAN_STATUS.FAILED);
+          break;
+        }
+        case 'chrome_control': {
+          updateStep(1, PLAN_STATUS.IN_PROGRESS);
+          onProgress?.(`Opening Chrome for "${args.url_or_query || ''}"...`);
+          result = await NativeDeviceControl.openChrome(args.url_or_query || '');
+          if (result.success && args.goal) {
+            await new Promise((r) => setTimeout(r, 1500));
+            const loopRes = await this.executeTool(
+              'screen_understand_or_act',
+              { action: 'automate', target: args.goal },
+              { onProgress },
+            );
+            result = loopRes;
+          }
+          updateStep(1, result.success ? PLAN_STATUS.COMPLETED : PLAN_STATUS.FAILED, result.message);
+          updateStep(2, result.success ? PLAN_STATUS.COMPLETED : PLAN_STATUS.FAILED);
+          break;
+        }
+        case 'shop_and_checkout': {
+          const platform = (args.platform || 'amazon').toLowerCase();
+          const product = args.product || '';
+          const payment = args.payment_method || 'UPI';
+          if (confirmed) {
+            // Only runs after user taps Allow in the RGB Floating Task Bar
+            const placeRes = await this.executeTool(
+              'screen_understand_or_act',
+              { action: 'automate', target: 'Click Place your order / Confirm order button' },
+              { onProgress },
+            );
+            result = placeRes;
+            break;
+          }
+          const goal =
+            `Search for "${product}", open the best matching product, click Buy Now, and select "${payment}" payment method. STOP at the final Place Order screen and do NOT place the order.`;
+          result = await this.executeTool(
+            'automate_app_task',
+            { app_name: platform, goal },
+            { onProgress, onPlanUpdate },
+          );
+          if (result.success) {
+            this.pendingOrderCheckout = { platform, product, payment_method: payment };
+            NativeBackground.updateFloatingTasks?.(
+              JSON.stringify({
+                title: `${platform.toUpperCase()} Checkout`,
+                status: 'CONFIRM',
+                confirmPrompt: `Place order on ${platform} for "${product}" (${payment})?`,
+                steps: [],
+              }),
+            );
+            result.message = `${platform}-এ "${product}" (${payment}) চেকআউট প্রস্তুত। অর্ডার প্লেস করার আগে RGB টাস্কবারে Allow চাপো।`;
+          }
+          break;
+        }
+        case 'automate_app_task': {
+          updateStep(1, PLAN_STATUS.IN_PROGRESS);
+          const appName = args.app_name || '';
+          const goal = args.goal || '';
+          onProgress?.(`Opening ${appName}...`);
+          const openRes =
+            appName.toLowerCase() === 'spotify' && goal
+              ? await NativeDeviceControl.openSpotify(goal.replace(/play|song|music/gi, '').trim())
+              : await NativeDeviceControl.openApp(appName);
+
+          if (!openRes.success) {
+            result = openRes;
+            updateStep(1, PLAN_STATUS.FAILED, openRes.message);
+            break;
+          }
+          updateStep(1, PLAN_STATUS.COMPLETED, openRes.message);
+          updateStep(2, PLAN_STATUS.IN_PROGRESS);
+
+          await new Promise((r) => setTimeout(r, 1600));
+          let completed = false;
+          let lastReason = '';
+          let retries = 0;
+
+          for (let step = 0; step < 10; step++) {
+            const tree = await NativeDeviceControl.getScreenContent();
+            let decision;
+            if (tree.available && (tree.elementCount || 0) >= 3) {
+              decision = await GeminiService.decideNextScreenAction(goal, tree, step);
+            } else {
+              let ready = await NativeScreenCapture.isReady();
+              if (!ready) ready = await NativeScreenCapture.requestPermission();
+              if (!ready) {
+                lastReason = 'Accessibility nodes unavailable and screen capture permission denied.';
+                break;
+              }
+              const frame = await NativeScreenCapture.captureBase64();
+              decision = await GeminiService.analyzeScreenshotForGoal(
+                goal,
+                frame.base64,
+                frame.width,
+                frame.height,
+              );
+            }
+
+            lastReason = decision.reason || decision.description || '';
+            if (decision.action === 'done') {
+              completed = true;
+              break;
+            }
+            if (decision.action === 'fail') {
+              if (retries < 5) {
+                retries++;
+                onProgress?.(`Retrying (${retries}/5)...`);
+                await new Promise((r) => setTimeout(r, 900));
+                continue;
+              }
+              break;
+            }
+
+            onProgress?.(`Step ${step + 1}: ${decision.action} ${decision.target || ''}`);
+            const stepRes = await NativeDeviceControl.performScreenAction(
+              decision.action,
+              decision.target || '',
+            );
+            if (!stepRes.success) {
+              if (decision.action === 'click' && decision.x && decision.y) {
+                await NativeDeviceControl.performScreenAction('tap_xy', `${decision.x},${decision.y}`);
+              } else if (retries < 5) {
+                retries++;
+              }
+            }
+            await new Promise((r) => setTimeout(r, 1000));
+          }
+
+          result = {
+            success: completed,
+            message: completed
+              ? `${appName}: ${lastReason || 'Task completed.'}`
+              : `${appName}: ${lastReason || 'Could not complete after 5 retry attempts.'}`,
+          };
+          updateStep(2, completed ? PLAN_STATUS.COMPLETED : PLAN_STATUS.FAILED, result.message);
           break;
         }
         case 'screen_understand_or_act': {
@@ -341,6 +507,23 @@ class DeviceActionEngine {
             }
           }
           updateStep(1, result.success ? PLAN_STATUS.COMPLETED : PLAN_STATUS.FAILED);
+          updateStep(2, result.success ? PLAN_STATUS.COMPLETED : PLAN_STATUS.FAILED);
+          break;
+        }
+        case 'quick_reply_notification': {
+          updateStep(1, PLAN_STATUS.IN_PROGRESS);
+          result = await NativeDeviceControl.sendNotificationQuickReply(args.reply_text || '');
+          updateStep(1, result.success ? PLAN_STATUS.COMPLETED : PLAN_STATUS.FAILED, result.message);
+          updateStep(2, result.success ? PLAN_STATUS.COMPLETED : PLAN_STATUS.FAILED);
+          break;
+        }
+        case 'incoming_call_action': {
+          updateStep(1, PLAN_STATUS.IN_PROGRESS);
+          result = await NativeDeviceControl.handleIncomingCallAction(
+            args.action || 'answer',
+            Boolean(args.speaker),
+          );
+          updateStep(1, result.success ? PLAN_STATUS.COMPLETED : PLAN_STATUS.FAILED, result.message);
           updateStep(2, result.success ? PLAN_STATUS.COMPLETED : PLAN_STATUS.FAILED);
           break;
         }

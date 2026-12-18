@@ -80,6 +80,29 @@ class AriaBackgroundModule(reactContext: ReactApplicationContext) :
                         .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
                         .emit("AriaFloatingConfirmResult", map)
                 }
+            } else if (intent.action == AriaNotificationListenerService.ACTION_INCOMING_MESSAGE) {
+                val map = Arguments.createMap().apply {
+                    putString("packageName", intent.getStringExtra("packageName") ?: "")
+                    putString("title", intent.getStringExtra("title") ?: "")
+                    putString("text", intent.getStringExtra("text") ?: "")
+                    putBoolean("hasQuickReply", intent.getBooleanExtra("hasQuickReply", false))
+                }
+                if (reactApplicationContext.hasActiveReactInstance()) {
+                    reactApplicationContext
+                        .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                        .emit("AriaIncomingMessage", map)
+                }
+            } else if (intent.action == AriaNotificationListenerService.ACTION_INCOMING_CALL) {
+                val map = Arguments.createMap().apply {
+                    putString("packageName", intent.getStringExtra("packageName") ?: "")
+                    putString("title", intent.getStringExtra("title") ?: "")
+                    putString("text", intent.getStringExtra("text") ?: "")
+                }
+                if (reactApplicationContext.hasActiveReactInstance()) {
+                    reactApplicationContext
+                        .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                        .emit("AriaIncomingCall", map)
+                }
             }
         }
     }
@@ -89,6 +112,8 @@ class AriaBackgroundModule(reactContext: ReactApplicationContext) :
             addAction(AriaEdgeLightingService.ACTION_BROADCAST_STATE)
             addAction("com.ariaapp.WAKE_WORD_DETECTED")
             addAction("com.ariaapp.FLOATING_CONFIRM_RESULT")
+            addAction(AriaNotificationListenerService.ACTION_INCOMING_MESSAGE)
+            addAction(AriaNotificationListenerService.ACTION_INCOMING_CALL)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             reactContext.registerReceiver(stateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)

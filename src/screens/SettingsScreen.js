@@ -19,7 +19,6 @@ import {
 
 export default function SettingsScreen({ onBackgroundConfigChange }) {
   const [apiKey, setApiKey] = useState('');
-  const [bridgeUrl, setBridgeUrl] = useState('');
   const [settings, setSettings] = useState({});
   const [usage, setUsage] = useState({ requests: 0, totalTokens: 0 });
   const [bgStatus, setBgStatus] = useState({ state: 'STOPPED', isRunning: false });
@@ -29,13 +28,11 @@ export default function SettingsScreen({ onBackgroundConfigChange }) {
   useEffect(() => {
     Promise.all([
       GeminiService.getApiKey(),
-      GeminiService.getBridgeUrl(),
       GeminiService.getSettings(),
       GeminiService.getUsageStats(),
       NativeBackground.getStatus(),
-    ]).then(([k, b, s, u, bg]) => {
+    ]).then(([k, s, u, bg]) => {
       setApiKey(k);
-      setBridgeUrl(b);
       setSettings(s);
       setUsage(u);
       setBgStatus(bg);
@@ -69,7 +66,6 @@ export default function SettingsScreen({ onBackgroundConfigChange }) {
     setVerifying(true);
     setStatusMsg('');
     await GeminiService.setApiKey(apiKey.trim());
-    await GeminiService.setBridgeUrl(bridgeUrl.trim());
     const res = await GeminiService.verifyApiKey(apiKey.trim());
     setVerifying(false);
     setStatusMsg(res.ok ? `Verified (${res.model})` : `Error: ${res.error}`);
@@ -104,15 +100,6 @@ export default function SettingsScreen({ onBackgroundConfigChange }) {
             placeholder="AIzaSy..."
             placeholderTextColor="#64748B"
             secureTextEntry
-            autoCapitalize="none"
-          />
-          <Text style={styles.label}>Optional Live Bridge URL (/live)</Text>
-          <TextInput
-            style={styles.input}
-            value={bridgeUrl}
-            onChangeText={setBridgeUrl}
-            placeholder="ws://host:3000/live"
-            placeholderTextColor="#64748B"
             autoCapitalize="none"
           />
           {statusMsg ? (
@@ -176,6 +163,19 @@ export default function SettingsScreen({ onBackgroundConfigChange }) {
             <Switch
               value={Boolean(settings.backgroundModeEnabled)}
               onValueChange={handleToggleBackgroundService}
+            />
+          </View>
+
+          <View style={[styles.row, { marginTop: 12 }]}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.rowLabel}>SMS &amp; WhatsApp Information</Text>
+              <Text style={styles.meta}>
+                Announce incoming WhatsApp &amp; SMS messages aloud
+              </Text>
+            </View>
+            <Switch
+              value={settings.smsInformationEnabled !== false}
+              onValueChange={(v) => updateSetting({ smsInformationEnabled: v })}
             />
           </View>
 

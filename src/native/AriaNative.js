@@ -63,6 +63,9 @@ export const NativeDeviceControl = {
   openCameraCapture: (actionType = 'open') =>
     AriaDeviceControl.openCameraCapture(actionType || 'open'),
   setFlashlight: (enabled) => AriaDeviceControl.setFlashlight(Boolean(enabled)),
+  setSpeakerphone: (enabled) => AriaDeviceControl.setSpeakerphone(Boolean(enabled)),
+  openChrome: (urlOrQuery = '') => AriaDeviceControl.openChrome(urlOrQuery || ''),
+  openSpotify: (query = '') => AriaDeviceControl.openSpotify(query || ''),
   adjustVolume: (direction) => AriaDeviceControl.adjustVolume(direction),
   mediaControl: (action) => AriaDeviceControl.mediaControl(action),
   openSystemSettings: (settingType) =>
@@ -72,6 +75,10 @@ export const NativeDeviceControl = {
     const raw = await AriaDeviceControl.getRecentNotifications(packageFilter);
     return JSON.parse(raw);
   },
+  sendNotificationQuickReply: (replyText) =>
+    AriaDeviceControl.sendNotificationQuickReply(replyText || ''),
+  handleIncomingCallAction: (action, useSpeaker = false) =>
+    AriaDeviceControl.handleIncomingCallAction(action || 'answer', Boolean(useSpeaker)),
   getScreenContent: async () => {
     const raw = await AriaDeviceControl.getScreenContent();
     return JSON.parse(raw);

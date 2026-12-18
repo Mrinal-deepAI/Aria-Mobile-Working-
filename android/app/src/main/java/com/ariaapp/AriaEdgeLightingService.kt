@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Build
@@ -245,6 +246,7 @@ class AriaEdgeLightingService : Service() {
                 return@Thread
             }
             vadAudioRecord = recorder
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             val buffer = ByteArray(2048)
             var speechFrames = 0
             try {
@@ -252,6 +254,10 @@ class AriaEdgeLightingService : Service() {
                 while (vadListening && isRunning && wakeWordEnabled) {
                     val read = recorder.read(buffer, 0, buffer.size)
                     if (read > 0) {
+                        if (audioManager?.isMusicActive == true) {
+                            speechFrames = 0
+                            continue
+                        }
                         var sum = 0.0
                         var i = 0
                         while (i + 1 < read) {
@@ -260,10 +266,10 @@ class AriaEdgeLightingService : Service() {
                             i += 2
                         }
                         val rms = kotlin.math.sqrt(sum / (read / 2)) / 32768.0
-                        if (rms > 0.11) {
+                        if (rms > 0.22) {
                             speechFrames++
-                            if (speechFrames >= 6) {
-                                // Sustained loud speech detected — run one STT check for wake word
+                            if (speechFrames >= 10) {
+                                // Sustained close-range speech detected — run one STT check for wake word
                                 speechFrames = 0
                                 stopVadRecorderOnly()
                                 runSingleWakeWordCheck()
@@ -314,7 +320,7 @@ class AriaEdgeLightingService : Service() {
                     override fun onEndOfSpeech() {}
                     override fun onError(error: Int) {
                         if (isRunning && wakeWordEnabled) {
-                            mainHandler.postDelayed({ startWakeWordLoop() }, 3500)
+                            mainHandler.postDelayed({ startWakeWordLoop() }, 8000)
                         }
                     }
                     override fun onResults(results: Bundle?) {
@@ -323,10 +329,10 @@ class AriaEdgeLightingService : Service() {
                         if (wakeKeywords.any { text.contains(it) }) {
                             handleWakeWordDetected(text)
                             if (isRunning && wakeWordEnabled) {
-                                mainHandler.postDelayed({ startWakeWordLoop() }, 4500)
+                                mainHandler.postDelayed({ startWakeWordLoop() }, 6000)
                             }
                         } else if (isRunning && wakeWordEnabled) {
-                            mainHandler.postDelayed({ startWakeWordLoop() }, 3500)
+                            mainHandler.postDelayed({ startWakeWordLoop() }, 8000)
                         }
                     }
                     override fun onPartialResults(partialResults: Bundle?) {}
