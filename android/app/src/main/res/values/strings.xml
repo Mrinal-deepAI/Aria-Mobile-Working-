@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">ARIA</string>
+    <string name="accessibility_service_description">ARIA Accessibility Engine enables voice-driven screen reading, UI element inspection, scrolling, and tap automation when you explicitly request it.</string>
+</resources>
